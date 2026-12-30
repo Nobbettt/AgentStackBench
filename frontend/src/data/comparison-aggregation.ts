@@ -11,11 +11,15 @@ import {
   mean,
   terminalTrajectoryCoverage,
 } from "@/data/instance-metrics";
+import flaggedTasks from "@/data/flagged-tasks.json";
 
 export type ComparisonFilters = {
   benches: string[];
   languages: string[];
+  excludeFlaggedTests?: boolean;
 };
+
+const FLAGGED_TEST_INSTANCE_IDS = new Set<string>(flaggedTasks.instanceIds);
 
 const BENCH_ORDER = ["Verified", "Pro", "Poly", "Multi"];
 
@@ -144,13 +148,28 @@ function parseMetricValue(value: string | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function instanceMatches(instance: ComparisonInstance, filters: ComparisonFilters): boolean {
-  return filters.languages.includes(instance.language) && filters.benches.includes(instance.bench);
+function isFlaggedTestInstance(instance: ComparisonInstance): boolean {
+  return Boolean(instance.originalInstanceId) && FLAGGED_TEST_INSTANCE_IDS.has(instance.originalInstanceId as string);
+}
+
+export function instanceMatchesFilters(instance: ComparisonInstance, filters: ComparisonFilters): boolean {
+  if (!filters.languages.includes(instance.language) || !filters.benches.includes(instance.bench)) return false;
+  return !(filters.excludeFlaggedTests && isFlaggedTestInstance(instance));
+}
+
+// Number of tasks in the current language/dataset selection whose tests are flagged,
+// i.e. how many tasks the "exclude flagged tests" option removes.
+export function countFlaggedTests(comparison: ComparisonCard, filters: ComparisonFilters): number {
+  const selectedIds = intersectInstanceIds(comparison, { ...filters, excludeFlaggedTests: false });
+  const flaggedIds = new Set(
+    comparison.variants.flatMap((variant) => variantInstances(variant)).filter(isFlaggedTestInstance).map((instance) => instance.instanceId),
+  );
+  return Array.from(selectedIds ?? []).filter((instanceId) => flaggedIds.has(instanceId)).length;
 }
 
 function intersectInstanceIds(comparison: ComparisonCard, filters: ComparisonFilters): Set<string> | null {
   const idSets = comparison.variants.map((variant) =>
-    new Set(variantInstances(variant).filter((instance) => instanceMatches(instance, filters)).map((instance) => instance.instanceId)),
+    new Set(variantInstances(variant).filter((instance) => instanceMatchesFilters(instance, filters)).map((instance) => instance.instanceId)),
   );
 
   if (idSets.length === 0) {

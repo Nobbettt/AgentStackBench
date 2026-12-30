@@ -7,10 +7,19 @@ import { ComparisonResults, type ComparisonResultsTab } from "@/components/compa
 import { Button } from "@/components/ui/button";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { buildFilteredComparison, comparisonHasInstanceData, getAvailableBenches, getAvailableLanguages } from "@/data/comparison-aggregation";
+import {
+  type ComparisonFilters,
+  buildFilteredComparison,
+  comparisonHasInstanceData,
+  countFlaggedTests,
+  getAvailableBenches,
+  getAvailableLanguages,
+  instanceMatchesFilters,
+} from "@/data/comparison-aggregation";
 import { type ComparisonCard, type ComparisonInstanceBundle, type ComparisonInstancesPayload, withComparisonInstances } from "@/data/comparisons";
 import { loadComparisonInstances } from "@/data/load-comparison-instances";
 import { formatLanguageLabel } from "@/components/comparison/format";
+import { FlaggedTestsFilter } from "@/components/comparison/flagged-tests-filter";
 import type { ComparisonResultsViewMode, DeltaDisplayMode } from "@/components/comparison/types";
 
 function formatComparisonRunDate(comparison: ComparisonCard): string | null {
@@ -209,16 +218,13 @@ export function bundlesForTab(tab: ComparisonPageTab): ComparisonInstanceBundle[
   return ["index", "metrics"];
 }
 
-function buildFilteredTaskIndexComparison(
-  comparison: ComparisonCard,
-  filters: { languages: string[]; benches: string[] },
-): ComparisonCard {
+function buildFilteredTaskIndexComparison(comparison: ComparisonCard, filters: ComparisonFilters): ComparisonCard {
   if (!comparisonHasInstanceData(comparison)) return comparison;
 
   const idSets = comparison.variants.map((variant) =>
     new Set(
       (variant.instances ?? [])
-        .filter((instance) => filters.languages.includes(instance.language) && filters.benches.includes(instance.bench))
+        .filter((instance) => instanceMatchesFilters(instance, filters))
         .map((instance) => instance.instanceId),
     ),
   );
@@ -264,6 +270,7 @@ export function ComparisonPage({ comparison }: { comparison: ComparisonCard }) {
   const loadingBundlesRef = useRef<Set<ComparisonInstanceBundle>>(new Set());
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
   const [selectedBenches, setSelectedBenches] = useState<string[]>([]);
+  const [excludeFlaggedTests, setExcludeFlaggedTests] = useState(false);
   const [viewMode, setViewMode] = useState<ComparisonResultsViewMode>("treatment-delta");
   const [deltaDisplayMode, setDeltaDisplayMode] = useState<DeltaDisplayMode>("absolute");
   const [activeTab, setActiveTab] = useState<ComparisonPageTab>("overview");
@@ -293,18 +300,26 @@ export function ComparisonPage({ comparison }: { comparison: ComparisonCard }) {
     () => (hasInstanceFilters ? getAvailableBenches(comparisonWithInstances) : []),
     [comparisonWithInstances, hasInstanceFilters],
   );
+  const comparisonFilters = useMemo<ComparisonFilters>(
+    () => ({
+      languages: selectedLanguages.length > 0 ? selectedLanguages : availableLanguages,
+      benches: selectedBenches.length > 0 ? selectedBenches : availableBenches,
+      excludeFlaggedTests,
+    }),
+    [availableBenches, availableLanguages, excludeFlaggedTests, selectedBenches, selectedLanguages],
+  );
+  const flaggedTestCount = useMemo(
+    () => (hasInstanceFilters ? countFlaggedTests(comparisonWithInstances, comparisonFilters) : 0),
+    [comparisonFilters, comparisonWithInstances, hasInstanceFilters],
+  );
   const activeComparison = useMemo(
     () => {
       if (!hasInstanceFilters) return comparisonWithInstances;
-      const filters = {
-        languages: selectedLanguages.length > 0 ? selectedLanguages : availableLanguages,
-        benches: selectedBenches.length > 0 ? selectedBenches : availableBenches,
-      };
       return metricsBundleLoaded
-        ? buildFilteredComparison(comparisonWithInstances, filters)
-        : buildFilteredTaskIndexComparison(comparisonWithInstances, filters);
+        ? buildFilteredComparison(comparisonWithInstances, comparisonFilters)
+        : buildFilteredTaskIndexComparison(comparisonWithInstances, comparisonFilters);
     },
-    [availableBenches, availableLanguages, comparisonWithInstances, hasInstanceFilters, metricsBundleLoaded, selectedBenches, selectedLanguages],
+    [comparisonFilters, comparisonWithInstances, hasInstanceFilters, metricsBundleLoaded],
   );
   const runDate = formatComparisonRunDate(comparison);
   const datasetSliceData = activeTab === "setup" ? getDatasetSliceData(activeComparison) : [];
@@ -322,6 +337,7 @@ export function ComparisonPage({ comparison }: { comparison: ComparisonCard }) {
     loadingPromisesRef.current.clear();
     setSelectedLanguages([]);
     setSelectedBenches([]);
+    setExcludeFlaggedTests(false);
   }, [comparison.id]);
 
   useEffect(() => {
@@ -394,6 +410,7 @@ export function ComparisonPage({ comparison }: { comparison: ComparisonCard }) {
           benches={{ available: availableBenches, selected: selectedBenches, setSelected: setSelectedBenches }}
           taskCount={activeComparison.tasks}
           hasInstanceFilters={hasInstanceFilters}
+          flaggedTests={{ checked: excludeFlaggedTests, setChecked: setExcludeFlaggedTests, count: flaggedTestCount }}
         />
       ) : null}
       {instanceDataLoading ? (
@@ -413,7 +430,9 @@ export function ComparisonPage({ comparison }: { comparison: ComparisonCard }) {
       ) : activeComparison.tasks > 0 ? (
         <ComparisonResults comparison={activeComparison} viewMode={viewMode} deltaDisplayMode={deltaDisplayMode} activeTab={activeTab} />
       ) : (
-        <section className="rounded-lg bg-background p-6 text-sm text-muted-foreground">No tasks match the selected language and dataset filters.</section>
+        <section className="rounded-lg bg-background p-6 text-sm text-muted-foreground">
+          No tasks match the selected language and dataset filters{excludeFlaggedTests ? " with flagged tests excluded" : ""}.
+        </section>
       )}
     </main>
   );
@@ -466,6 +485,7 @@ function ComparisonControls({
   benches,
   taskCount,
   hasInstanceFilters,
+  flaggedTests,
 }: {
   comparisonPair: ReturnType<typeof getComparisonPair>;
   viewMode: ComparisonResultsViewMode;
@@ -476,6 +496,7 @@ function ComparisonControls({
   benches: FilterState;
   taskCount: number;
   hasInstanceFilters: boolean;
+  flaggedTests: { checked: boolean; setChecked: (value: boolean) => void; count: number };
 }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -490,7 +511,7 @@ function ComparisonControls({
               : "hidden"
           }
         >
-          <FilterControls languages={languages} benches={benches} />
+          <FilterControls languages={languages} benches={benches} flaggedTests={flaggedTests} />
           <div className="mt-3 flex justify-end text-sm text-muted-foreground">
             Showing <span className="mx-1 font-medium text-foreground">{taskCount}</span> matching tasks.
           </div>
@@ -507,6 +528,7 @@ function ComparisonControls({
           >
             <SlidersHorizontal className="h-4 w-4" />
             Filters
+            {flaggedTests.checked ? <span className="text-xs font-normal text-muted-foreground">· flagged tests excluded</span> : null}
             <ChevronDown className={`h-4 w-4 transition-transform ${filtersOpen ? "rotate-180" : ""}`} />
           </Button>
         ) : null}
@@ -582,11 +604,20 @@ type FilterState = {
   setSelected: (value: string[]) => void;
 };
 
-function FilterControls({ languages, benches }: { languages: FilterState; benches: FilterState }) {
+function FilterControls({
+  languages,
+  benches,
+  flaggedTests,
+}: {
+  languages: FilterState;
+  benches: FilterState;
+  flaggedTests: { checked: boolean; setChecked: (value: boolean) => void; count: number };
+}) {
   return (
     <div className="space-y-3">
       <FilterRow label="Languages" state={languages} formatter={formatLanguageLabel} />
       <FilterRow label="Datasets" state={benches} />
+      <FlaggedTestsFilter checked={flaggedTests.checked} onChange={flaggedTests.setChecked} flaggedCount={flaggedTests.count} />
     </div>
   );
 }

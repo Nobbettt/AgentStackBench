@@ -84,6 +84,8 @@ The frontend comparison page is built from normalized run artifacts, so each var
 | Fix overlap recall | Share of gold patch edit locations covered by the model patch. |
 | Fix overlap precision | Share of model patch edit locations that overlap gold edit locations. |
 
+The comparison page has an optional "Exclude tasks with flagged tests" filter (off by default) that removes tasks an external audit flagged as having overspecified tests, which can reject valid fixes. The flags come from AI judges, cover only the SWE-bench Verified and Pro tasks, and say nothing about Multi-SWE-Bench or SWE-PolyBench, which are unaudited rather than known to be clean. The flagged ids are listed in `frontend/src/data/flagged-tasks.json`.
+
 ### Context Retrieval Metrics
 
 | Metric | Measures |
